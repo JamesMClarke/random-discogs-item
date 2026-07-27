@@ -1,132 +1,206 @@
 package main
 
 import (
+	_ "embed"
 	"encoding/json"
-	"flag"
-	"fmt"
-	"image"
-	_ "image/gif"
-	_ "image/jpeg"
-	_ "image/png"
 	"log"
 	"math/rand"
+	"net/http"
 	"os"
-	"random-discogs-item/models"
 
-	"github.com/dolmen-go/kittyimg"
+	"random-discogs-item/models"
 )
 
-// TODO: Add error handling
+//go:embed static/index.html
+var indexHTML []byte
+
 var debug bool
 
+type randomItemResponse struct {
+	Title      string         `json:"title"`
+	Artists    []string       `json:"artists"`
+	Year       int            `json:"year"`
+	CoverImage string         `json:"cover_image"`
+	Thumb      string         `json:"thumb"`
+	Folder     string         `json:"folder"`
+	Genres     []string       `json:"genres"`
+	Styles     []string       `json:"styles"`
+	Labels     []string       `json:"labels"`
+	Tracklist  []models.Track `json:"tracklist,omitempty"`
+}
+
 func main() {
-	auth := models.Auth{
-		Token:    getToken(),
-		Username: getUsername(),
-	}
-	if debug {
-		fmt.Println("Token:", auth.Token)
-		fmt.Println("Username:", auth.Username)
+	debug = os.Getenv("DEBUG") == "true"
+
+	port := os.Getenv("PORT")
+	if port == "" {
+		port = "8080"
 	}
 
-	singles := flag.Bool("singles", false, "Whether to include singles in the selection")
-	notShared := flag.Bool("not-shared", false, "Whether to exclude shared items")
-	forceUpdate := flag.Bool("force-update", false, "Whether to force update the cache")
-	debugFlag := flag.Bool("debug", false, "Enable debug mode")
-
-	// Custom usage message
-	flag.Usage = func() {
-		fmt.Fprintf(os.Stderr, "Usage: %s [who] [options]\n\n", os.Args[0])
-		fmt.Fprintln(os.Stderr, "Positional arguments:")
-		fmt.Fprintln(os.Stderr, "  who\tWho's folder to get the item from (choices: alice, james, both)")
-		fmt.Fprintln(os.Stderr, "Options:")
-		flag.PrintDefaults() // prints all the flag definitions automatically
+	// Distroless images have no shell/curl for a container healthcheck to
+	// exec, so the binary itself can act as the healthcheck probe.
+	if len(os.Args) > 1 && os.Args[1] == "-healthcheck" {
+		os.Exit(runHealthcheck(port))
 	}
 
-	// Parse command-line arguments
-	flag.Parse()
+	mux := http.NewServeMux()
+	mux.HandleFunc("/api/random", handleRandom)
+	mux.HandleFunc("/healthz", handleHealthz)
+	mux.HandleFunc("/", handleIndex)
 
-	// Handle positional arguments
-	args := flag.Args()
-	if len(args) < 1 {
-		fmt.Fprintf(os.Stderr, "Usage: %s [who] [options]\n", os.Args[0])
-		fmt.Fprintf(os.Stderr, "who must be one of: alice, james, both\n")
-		os.Exit(1)
+	log.Printf("Listening on :%s", port)
+	log.Fatal(http.ListenAndServe(":"+port, mux))
+}
+
+func runHealthcheck(port string) int {
+	resp, err := http.Get("http://localhost:" + port + "/healthz")
+	if err != nil || resp.StatusCode != http.StatusOK {
+		return 1
 	}
+	resp.Body.Close()
+	return 0
+}
 
-	who := args[0]
+func handleIndex(w http.ResponseWriter, r *http.Request) {
+	if r.URL.Path != "/" {
+		http.NotFound(w, r)
+		return
+	}
+	w.Header().Set("Content-Type", "text/html; charset=utf-8")
+	w.Write(indexHTML)
+}
+
+func handleHealthz(w http.ResponseWriter, r *http.Request) {
+	w.WriteHeader(http.StatusOK)
+	w.Write([]byte("ok"))
+}
+
+func handleRandom(w http.ResponseWriter, r *http.Request) {
+	q := r.URL.Query()
+
+	who := q.Get("who")
+	if who == "" {
+		who = "both"
+	}
 	validWho := map[string]bool{"alice": true, "james": true, "both": true}
 	if !validWho[who] {
-		fmt.Fprintf(os.Stderr, "Invalid argument for who: %s (must be one of alice, james, both)\n", who)
-		os.Exit(1)
+		http.Error(w, "invalid who: must be one of alice, james, both", http.StatusBadRequest)
+		return
 	}
 
-	// Set package-level debug and print results
-	debug = *debugFlag
-	if debug {
-		fmt.Printf("who: %s\n", who)
-		fmt.Printf("singles: %v\n", *singles)
-		fmt.Printf("notShared: %v\n", *notShared)
-		fmt.Printf("debug: %v\n", debug)
-		fmt.Printf("forceUpdate: %v\n", *forceUpdate)
-	}
+	singles := q.Get("singles") == "true"
+	notShared := q.Get("not-shared") == "true"
+	forceUpdate := q.Get("force-update") == "true"
 
-	// Get length of collection
-	collectionLength := getLengthOfCollection()
+	collectionLength, err := getLengthOfCollection()
+	if err != nil {
+		log.Println("failed to get collection length:", err)
+		http.Error(w, "failed to reach discogs api", http.StatusBadGateway)
+		return
+	}
 	cacheLength := getCacheLength()
 
-	if cacheLength != collectionLength || *forceUpdate {
-		fmt.Printf("Cached records is a different length (%d vs %d), updating cache...\n", cacheLength, collectionLength)
-		updateCache()
+	if cacheLength != collectionLength || forceUpdate {
+		log.Printf("Cached records is a different length (%d vs %d), updating cache...", cacheLength, collectionLength)
+		if err := updateCache(); err != nil {
+			log.Println("failed to update cache:", err)
+			http.Error(w, "failed to update cache from discogs api", http.StatusBadGateway)
+			return
+		}
 	} else if debug {
-		fmt.Println("Cache is up to date, no need to update.")
+		log.Println("Cache is up to date, no need to update.")
 	}
 
-	allRecords := getRecordsFromCache()
-	if debug {
-		fmt.Printf("Total records in cache: %d\n", len(allRecords))
+	allRecords, err := getRecordsFromCache()
+	if err != nil {
+		log.Println("failed to read cache:", err)
+		http.Error(w, "failed to read cache", http.StatusInternalServerError)
+		return
 	}
-	filteredRecords := []models.Record{}
-	switch who {
-	case "alice":
-		filteredRecords = append(filteredRecords, filterRecordsByFolder(allRecords, "Alice LPs")...)
-		if *singles {
-			filteredRecords = append(filteredRecords, filterRecordsByFolder(allRecords, "Alice Singles")...)
-		}
-	case "james":
-		filteredRecords = append(filteredRecords, filterRecordsByFolder(allRecords, "James LPs")...)
-		if *singles {
-			filteredRecords = append(filteredRecords, filterRecordsByFolder(allRecords, "James Singles")...)
-		}
-	case "both":
-		filteredRecords = append(filteredRecords, filterRecordsByFolder(allRecords, "James LPs")...)
-		if *singles {
-			filteredRecords = append(filteredRecords, filterRecordsByFolder(allRecords, "James Singles")...)
-		}
-		filteredRecords = append(filteredRecords, filterRecordsByFolder(allRecords, "Alice LPs")...)
-		if *singles {
-			filteredRecords = append(filteredRecords, filterRecordsByFolder(allRecords, "Alice Singles")...)
-		}
-	}
-	if !*notShared {
-		filteredRecords = append(filteredRecords, filterRecordsByFolder(allRecords, "Shared LPs")...)
-		if *singles {
-			filteredRecords = append(filteredRecords, filterRecordsByFolder(allRecords, "Shared Singles")...)
-		}
-	}
+	filteredRecords := filterRecords(allRecords, who, singles, notShared)
 
-	if debug {
-		fmt.Printf("Total records after filtering: %d\n", len(filteredRecords))
-		for _, record := range filteredRecords {
-			displayRecord(record)
-		}
+	if len(filteredRecords) == 0 {
+		http.Error(w, "no records available for the given filters", http.StatusNotFound)
+		return
 	}
 
 	item := getRandomItem(filteredRecords)
-	displayRecord(item)
+
+	response := toResponse(item)
+	tracklist, err := getTracklist(item.BasicInformation.ResourceURL)
+	if err != nil {
+		// Tracks are a nice-to-have; don't fail the whole request over them.
+		log.Println("failed to fetch tracklist:", err)
+	} else {
+		response.Tracklist = tracklist
+	}
+
+	w.Header().Set("Content-Type", "application/json")
+	if err := json.NewEncoder(w).Encode(response); err != nil {
+		log.Println("failed to encode response:", err)
+	}
+}
+
+func toResponse(record models.Record) randomItemResponse {
+	artists := make([]string, 0, len(record.BasicInformation.Artists))
+	for _, artist := range record.BasicInformation.Artists {
+		artists = append(artists, artist.Name)
+	}
+	labels := make([]string, 0, len(record.BasicInformation.Labels))
+	for _, label := range record.BasicInformation.Labels {
+		labels = append(labels, label.Name)
+	}
+	return randomItemResponse{
+		Title:      record.BasicInformation.Title,
+		Artists:    artists,
+		Year:       record.BasicInformation.Year,
+		CoverImage: record.BasicInformation.CoverImage,
+		Thumb:      record.BasicInformation.Thumb,
+		Folder:     record.FolderName,
+		Genres:     record.BasicInformation.Genres,
+		Styles:     record.BasicInformation.Styles,
+		Labels:     labels,
+	}
+}
+
+func filterRecords(all []models.Record, who string, singles bool, notShared bool) []models.Record {
+	filtered := []models.Record{}
+	addFolders := func(names ...string) {
+		for _, name := range names {
+			filtered = append(filtered, filterRecordsByFolder(all, name)...)
+		}
+	}
+
+	switch who {
+	case "alice":
+		addFolders("Alice LPs")
+		if singles {
+			addFolders("Alice Singles")
+		}
+	case "james":
+		addFolders("James LPs")
+		if singles {
+			addFolders("James Singles")
+		}
+	case "both":
+		addFolders("James LPs", "Alice LPs")
+		if singles {
+			addFolders("James Singles", "Alice Singles")
+		}
+	}
+	if !notShared {
+		addFolders("Shared LPs")
+		if singles {
+			addFolders("Shared Singles")
+		}
+	}
+	return filtered
 }
 
 func cacheDir() string {
+	if dir := os.Getenv("CACHE_DIR"); dir != "" {
+		return dir + "/"
+	}
 	home, err := os.UserHomeDir()
 	if err != nil {
 		log.Fatal(err)
@@ -134,69 +208,71 @@ func cacheDir() string {
 	return home + "/.cache/random-discogs-item/"
 }
 
-func checkCacheDir() {
+func checkCacheDir() error {
 	dir := cacheDir()
 	if _, err := os.Stat(dir); os.IsNotExist(err) {
-		err := os.MkdirAll(dir, 0755)
-		if err != nil {
-			log.Fatal(err)
-		}
+		return os.MkdirAll(dir, 0755)
 	}
+	return nil
 }
 
 func getCacheLength() int {
 	cacheFile := cacheDir() + "records_cache.json"
 	file, err := os.Open(cacheFile)
 	if err != nil {
-		// Return empty slice on error
+		// Treat a missing/unreadable cache as empty, forcing a refresh
 		return 0
 	}
 	defer file.Close()
 
 	var records []models.Record
-	err = json.NewDecoder(file).Decode(&records)
-	if err != nil {
-		log.Fatal(err)
+	if err := json.NewDecoder(file).Decode(&records); err != nil {
+		log.Println("failed to decode cache file, treating as empty:", err)
+		return 0
 	}
 	return len(records)
 }
 
-func updateCache() {
+func updateCache() error {
 	records := []models.Record{}
 
-	folders := getFolders()
+	folders, err := getFolders()
+	if err != nil {
+		return err
+	}
 	for _, folder := range folders {
 		if folder.Name == "All" {
 			continue
 		}
 		if debug {
-			fmt.Printf("Folder ID: %d, Name: %s, Count: %d, Resource URL: %s\n",
+			log.Printf("Folder ID: %d, Name: %s, Count: %d, Resource URL: %s\n",
 				folder.ID, folder.Name, folder.Count, folder.ResourceURL)
 		}
-		records = append(records, getFolderItems(folder.ID, folder.Name)...)
+		items, err := getFolderItems(folder.ID, folder.Name)
+		if err != nil {
+			return err
+		}
+		records = append(records, items...)
 	}
 
-	// for _, record := range records {
-	// 	fmt.Printf("Record ID: %d, Title: %s, Year: %d, Format: %s, Resource URL: %s, Folder Name: %s\n",
-	// 		record.ID, record.BasicInformation.Title, record.BasicInformation.Year, record.BasicInformation.Formats, record.BasicInformation.ResourceURL, record.FolderName)
-	// }
-
 	// Check and create cache directory
-	checkCacheDir()
+	if err := checkCacheDir(); err != nil {
+		return err
+	}
 
 	// Save records to cache file
 	cacheFile := cacheDir() + "records_cache.json"
 	file, err := os.Create(cacheFile)
 	if err != nil {
-		log.Fatal(err)
+		return err
 	}
 	defer file.Close()
 
-	err = json.NewEncoder(file).Encode(records)
-	if err != nil {
-		log.Fatal(err)
+	if err := json.NewEncoder(file).Encode(records); err != nil {
+		return err
 	}
-	fmt.Println("Records cached to", cacheFile)
+	log.Println("Records cached to", cacheFile)
+	return nil
 }
 
 func filterRecordsByFolder(records []models.Record, folderName string) []models.Record {
@@ -209,49 +285,9 @@ func filterRecordsByFolder(records []models.Record, folderName string) []models.
 	return filtered
 }
 
-func displayRecord(record models.Record) {
-	fmt.Printf("Title: %s, ", record.BasicInformation.Title)
-	fmt.Printf("Artists: %s, ", func() string {
-		artistNames := ""
-		for i, artist := range record.BasicInformation.Artists {
-			if i > 0 {
-				artistNames += ", "
-			}
-			artistNames += artist.Name
-		}
-		return artistNames
-	}())
-	fmt.Printf("Year: %d \n", record.BasicInformation.Year)
-	fmt.Printf("Cover:\n")
-
-	if record.BasicInformation.CoverImage != "" {
-		// Get image
-		resp, err := httpClient.Get(record.BasicInformation.CoverImage)
-		if err != nil {
-			log.Println("Failed to fetch image:", err)
-			return
-		}
-		defer resp.Body.Close()
-
-		// Decode to image.Image so kittyimg.Fprint can render it
-		img, _, err := image.Decode(resp.Body)
-		if err != nil {
-			log.Println("Failed to decode image:", err)
-			return
-		}
-
-		kittyimg.Fprint(os.Stdout, img)
-		os.Stdout.WriteString("\n")
-
-	} else {
-		fmt.Println("No cover image available.")
-	}
-}
-
 func getRandomItem(records []models.Record) models.Record {
 	if len(records) == 0 {
 		log.Fatal("No records available to select from.")
 	}
-	randIndex := rand.Intn(len(records))
-	return records[randIndex]
+	return records[rand.Intn(len(records))]
 }

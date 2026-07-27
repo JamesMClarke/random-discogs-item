@@ -1,0 +1,331 @@
+<!doctype html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>Random Discogs Item</title>
+<style>
+  :root {
+    color-scheme: light dark;
+    --bg: #f5f4f2;
+    --card-bg: #ffffff;
+    --text: #1a1a1a;
+    --text-muted: #6b6b6b;
+    --border: #e4e2de;
+    --accent: #b5442e;
+    --accent-text: #ffffff;
+  }
+  @media (prefers-color-scheme: dark) {
+    :root {
+      --bg: #16161a;
+      --card-bg: #212126;
+      --text: #f0efec;
+      --text-muted: #a3a1a0;
+      --border: #35343a;
+      --accent: #d9714a;
+      --accent-text: #16161a;
+    }
+  }
+
+  * { box-sizing: border-box; }
+
+  body {
+    font-family: -apple-system, BlinkMacSystemFont, "Segoe UI", Roboto, sans-serif;
+    max-width: 560px;
+    margin: 0 auto;
+    padding: 2.5rem 1.25rem 4rem;
+    background: var(--bg);
+    color: var(--text);
+  }
+  @media (min-width: 760px) {
+    body { max-width: 1100px; }
+  }
+
+  h1 {
+    font-size: 1.4rem;
+    font-weight: 600;
+    margin: 0 0 1.5rem;
+    text-align: center;
+    letter-spacing: -0.01em;
+  }
+
+  form {
+    display: flex;
+    flex-wrap: wrap;
+    align-items: center;
+    justify-content: center;
+    gap: 0.75rem 1.25rem;
+    margin-bottom: 2rem;
+    padding: 1rem 1.25rem;
+    background: var(--card-bg);
+    border: 1px solid var(--border);
+    border-radius: 12px;
+  }
+
+  .field {
+    display: flex;
+    align-items: center;
+    gap: 0.4rem;
+    font-size: 0.9rem;
+    color: var(--text-muted);
+  }
+
+  select {
+    font: inherit;
+    color: var(--text);
+    background: transparent;
+    border: 1px solid var(--border);
+    border-radius: 6px;
+    padding: 0.3rem 0.5rem;
+  }
+
+  input[type="checkbox"] { accent-color: var(--accent); }
+
+  button {
+    font: inherit;
+    font-weight: 600;
+    padding: 0.55rem 1.1rem;
+    border: none;
+    border-radius: 8px;
+    background: var(--accent);
+    color: var(--accent-text);
+    cursor: pointer;
+    transition: opacity 0.15s ease;
+    width: 100%;
+  }
+  button:hover { opacity: 0.9; }
+  button:disabled { opacity: 0.5; cursor: default; }
+
+  #error {
+    color: #d13b2e;
+    text-align: center;
+    font-size: 0.9rem;
+    min-height: 1.2em;
+    margin-bottom: 1rem;
+  }
+
+  #result:empty { display: none; }
+
+  .card {
+    background: var(--card-bg);
+    border: 1px solid var(--border);
+    border-radius: 14px;
+    overflow: hidden;
+    animation: fade-in 0.25s ease;
+  }
+  @keyframes fade-in {
+    from { opacity: 0; transform: translateY(4px); }
+    to { opacity: 1; transform: translateY(0); }
+  }
+
+  .card img {
+    display: block;
+    width: 100%;
+    aspect-ratio: 1 / 1;
+    object-fit: contain;
+    background: var(--border);
+  }
+
+  .card-body { padding: 1.25rem 1.4rem 1.5rem; }
+
+  /* On wider viewports, show the cover alongside the details rather than
+     stacked above them. */
+  @media (min-width: 760px) {
+    .card { display: flex; align-items: stretch; }
+    .card img {
+      width: 500px;
+      flex-shrink: 0;
+    }
+    .card-body {
+      flex: 1;
+      min-width: 0;
+    }
+  }
+
+  .card h2 {
+    margin: 0 0 0.15rem;
+    font-size: 1.2rem;
+    font-weight: 600;
+  }
+
+  .card .artists {
+    margin: 0 0 0.75rem;
+    color: var(--text-muted);
+    font-size: 0.95rem;
+  }
+
+  .meta {
+    display: flex;
+    flex-wrap: wrap;
+    gap: 0.4rem 0.6rem;
+    font-size: 0.78rem;
+    color: var(--text-muted);
+    margin-bottom: 1rem;
+  }
+  .meta span:not(:last-child)::after {
+    content: "\2022";
+    margin-left: 0.6rem;
+    opacity: 0.6;
+  }
+
+  .tags {
+    display: flex;
+    flex-wrap: wrap;
+    gap: 0.4rem;
+    margin-bottom: 1.1rem;
+  }
+  .tag {
+    font-size: 0.72rem;
+    padding: 0.2rem 0.55rem;
+    border-radius: 999px;
+    background: var(--bg);
+    border: 1px solid var(--border);
+    color: var(--text-muted);
+  }
+
+  .tracklist {
+    border-top: 1px solid var(--border);
+    padding-top: 0.9rem;
+    margin-top: 0.2rem;
+  }
+  .tracklist h3 {
+    margin: 0 0 0.5rem;
+    font-size: 0.78rem;
+    text-transform: uppercase;
+    letter-spacing: 0.04em;
+    color: var(--text-muted);
+  }
+  .track {
+    display: flex;
+    gap: 0.6rem;
+    padding: 0.3rem 0;
+    font-size: 0.88rem;
+    border-bottom: 1px solid var(--border);
+  }
+  .track:last-child { border-bottom: none; }
+  .track .position {
+    color: var(--text-muted);
+    min-width: 1.8em;
+    flex-shrink: 0;
+  }
+  .track .title { flex: 1; }
+  .track .duration { color: var(--text-muted); font-variant-numeric: tabular-nums; }
+
+  .track-heading {
+    font-size: 0.78rem;
+    font-weight: 600;
+    text-transform: uppercase;
+    letter-spacing: 0.03em;
+    color: var(--text-muted);
+    padding: 0.7rem 0 0.3rem;
+  }
+  .track-heading:first-child { padding-top: 0.3rem; }
+
+  .skeleton {
+    text-align: center;
+    color: var(--text-muted);
+    padding: 2rem 0;
+    font-size: 0.9rem;
+  }
+</style>
+</head>
+<body>
+  <h1>Random Discogs Item</h1>
+  <form id="form">
+    <label class="field">
+      Who
+      <select name="who">
+        <option value="both">Both</option>
+        <option value="james">James</option>
+        <option value="alice">Alice</option>
+      </select>
+    </label>
+    <label class="field"><input type="checkbox" name="singles"> Singles</label>
+    <label class="field"><input type="checkbox" name="not-shared"> Exclude shared</label>
+    <button type="submit" id="submit-btn">Get random item</button>
+  </form>
+
+  <div id="error"></div>
+  <div id="result"></div>
+
+  <script>
+    const form = document.getElementById('form');
+    const result = document.getElementById('result');
+    const error = document.getElementById('error');
+    const submitBtn = document.getElementById('submit-btn');
+
+    function escapeHTML(str) {
+      const div = document.createElement('div');
+      div.textContent = str ?? '';
+      return div.innerHTML;
+    }
+
+    function renderTags(items) {
+      if (!items || items.length === 0) return '';
+      return `<div class="tags">${items.map(t => `<span class="tag">${escapeHTML(t)}</span>`).join('')}</div>`;
+    }
+
+    function renderTracklist(tracks) {
+      if (!tracks || tracks.length === 0) return '';
+      const rows = tracks.map(t => {
+        if (t.type_ === 'heading') {
+          return `<div class="track-heading">${escapeHTML(t.title)}</div>`;
+        }
+        return `
+          <div class="track">
+            <span class="position">${escapeHTML(t.position)}</span>
+            <span class="title">${escapeHTML(t.title)}</span>
+            <span class="duration">${escapeHTML(t.duration)}</span>
+          </div>
+        `;
+      }).join('');
+      return `<div class="tracklist"><h3>Tracklist</h3>${rows}</div>`;
+    }
+
+    form.addEventListener('submit', async (e) => {
+      e.preventDefault();
+      error.textContent = '';
+      submitBtn.disabled = true;
+      result.innerHTML = '<div class="skeleton">Loading...</div>';
+
+      const data = new FormData(form);
+      const params = new URLSearchParams({
+        who: data.get('who'),
+        singles: data.get('singles') ? 'true' : 'false',
+        'not-shared': data.get('not-shared') ? 'true' : 'false',
+      });
+
+      try {
+        const res = await fetch('/api/random?' + params.toString());
+        if (!res.ok) {
+          throw new Error(await res.text());
+        }
+        const item = await res.json();
+        const tags = [...(item.genres || []), ...(item.styles || [])];
+
+        result.innerHTML = `
+          <div class="card">
+            ${item.cover_image ? `<img src="${item.cover_image}" alt="${escapeHTML(item.title)} cover">` : ''}
+            <div class="card-body">
+              <h2>${escapeHTML(item.title)}</h2>
+              <p class="artists">${escapeHTML((item.artists || []).join(', '))}</p>
+              <div class="meta">
+                <span>${escapeHTML(item.year || '')}</span>
+                <span>${escapeHTML((item.labels || []).join(', '))}</span>
+                <span>${escapeHTML(item.folder)}</span>
+              </div>
+              ${renderTags(tags)}
+              ${renderTracklist(item.tracklist)}
+            </div>
+          </div>
+        `;
+      } catch (err) {
+        result.innerHTML = '';
+        error.textContent = err.message;
+      } finally {
+        submitBtn.disabled = false;
+      }
+    });
+  </script>
+</body>
+</html>

@@ -52,3 +52,10 @@ type Note struct {
 	FieldID int    `json:"field_id"`
 	Value   string `json:"value"`
 }
+
+type Track struct {
+	Position string `json:"position"`
+	Title    string `json:"title"`
+	Duration string `json:"duration"`
+	Type     string `json:"type_"`
+}

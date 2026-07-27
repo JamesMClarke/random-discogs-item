@@ -1,0 +1,7 @@
+.env
+.git
+.vscode
+.gitignore
+__pycache__
+random-discogs-item
+*.md

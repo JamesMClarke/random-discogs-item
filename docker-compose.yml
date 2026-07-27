@@ -1,0 +1,22 @@
+services:
+  random-discogs-item:
+    build: .
+    image: random-discogs-item
+    ports:
+      - "8080:8080"
+    env_file:
+      - .env
+    environment:
+      - CACHE_DIR=/data
+    volumes:
+      - cache:/data
+    healthcheck:
+      test: ["CMD", "/random-discogs-item", "-healthcheck"]
+      interval: 30s
+      timeout: 3s
+      retries: 3
+      start_period: 5s
+    restart: unless-stopped
+
+volumes:
+  cache:
