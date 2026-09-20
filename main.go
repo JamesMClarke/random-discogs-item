@@ -1,12 +1,16 @@
 package main
 
 import (
+	"bytes"
 	_ "embed"
 	"encoding/json"
+	"errors"
+	"fmt"
 	"log"
 	"math/rand"
 	"net/http"
 	"os"
+	"time"
 
 	"random-discogs-item/models"
 )
@@ -43,6 +47,8 @@ func main() {
 		os.Exit(runHealthcheck(port))
 	}
 
+	startTrmnlScheduler()
+
 	mux := http.NewServeMux()
 	mux.HandleFunc("/api/random", handleRandom)
 	mux.HandleFunc("/healthz", handleHealthz)
@@ -75,6 +81,39 @@ func handleHealthz(w http.ResponseWriter, r *http.Request) {
 	w.Write([]byte("ok"))
 }
 
+var errNoRecords = errors.New("no records available for the given filters")
+
+// selectRandomRecord refreshes the cache if needed and picks a random record
+// matching the given filters. Shared by the HTTP handler and the TRMNL
+// scheduler.
+func selectRandomRecord(who string, singles, notShared, forceUpdate bool) (models.Record, error) {
+	collectionLength, err := getLengthOfCollection()
+	if err != nil {
+		return models.Record{}, fmt.Errorf("failed to get collection length: %w", err)
+	}
+	cacheLength := getCacheLength()
+
+	if cacheLength != collectionLength || forceUpdate {
+		log.Printf("Cached records is a different length (%d vs %d), updating cache...", cacheLength, collectionLength)
+		if err := updateCache(); err != nil {
+			return models.Record{}, fmt.Errorf("failed to update cache: %w", err)
+		}
+	} else if debug {
+		log.Println("Cache is up to date, no need to update.")
+	}
+
+	allRecords, err := getRecordsFromCache()
+	if err != nil {
+		return models.Record{}, fmt.Errorf("failed to read cache: %w", err)
+	}
+	filteredRecords := filterRecords(allRecords, who, singles, notShared)
+
+	if len(filteredRecords) == 0 {
+		return models.Record{}, errNoRecords
+	}
+	return getRandomItem(filteredRecords), nil
+}
+
 func handleRandom(w http.ResponseWriter, r *http.Request) {
 	q := r.URL.Query()
 
@@ -92,39 +131,16 @@ func handleRandom(w http.ResponseWriter, r *http.Request) {
 	notShared := q.Get("not-shared") == "true"
 	forceUpdate := q.Get("force-update") == "true"
 
-	collectionLength, err := getLengthOfCollection()
+	item, err := selectRandomRecord(who, singles, notShared, forceUpdate)
 	if err != nil {
-		log.Println("failed to get collection length:", err)
+		if errors.Is(err, errNoRecords) {
+			http.Error(w, err.Error(), http.StatusNotFound)
+			return
+		}
+		log.Println("failed to select random record:", err)
 		http.Error(w, "failed to reach discogs api", http.StatusBadGateway)
 		return
 	}
-	cacheLength := getCacheLength()
-
-	if cacheLength != collectionLength || forceUpdate {
-		log.Printf("Cached records is a different length (%d vs %d), updating cache...", cacheLength, collectionLength)
-		if err := updateCache(); err != nil {
-			log.Println("failed to update cache:", err)
-			http.Error(w, "failed to update cache from discogs api", http.StatusBadGateway)
-			return
-		}
-	} else if debug {
-		log.Println("Cache is up to date, no need to update.")
-	}
-
-	allRecords, err := getRecordsFromCache()
-	if err != nil {
-		log.Println("failed to read cache:", err)
-		http.Error(w, "failed to read cache", http.StatusInternalServerError)
-		return
-	}
-	filteredRecords := filterRecords(allRecords, who, singles, notShared)
-
-	if len(filteredRecords) == 0 {
-		http.Error(w, "no records available for the given filters", http.StatusNotFound)
-		return
-	}
-
-	item := getRandomItem(filteredRecords)
 
 	response := toResponse(item)
 	tracklist, err := getTracklist(item.BasicInformation.ResourceURL)
@@ -290,4 +306,104 @@ func getRandomItem(records []models.Record) models.Record {
 		log.Fatal("No records available to select from.")
 	}
 	return records[rand.Intn(len(records))]
+}
+
+// startTrmnlScheduler starts a background loop that pushes a fresh random
+// item to a TRMNL webhook plugin on a timer, if TRMNL_WEBHOOK_URL is set.
+func startTrmnlScheduler() {
+	webhookURL := os.Getenv("TRMNL_WEBHOOK_URL")
+	if webhookURL == "" {
+		return
+	}
+
+	interval := 15 * time.Minute
+	if v := os.Getenv("TRMNL_INTERVAL"); v != "" {
+		d, err := time.ParseDuration(v)
+		if err != nil {
+			log.Printf("invalid TRMNL_INTERVAL %q, using default %s: %v", v, interval, err)
+		} else {
+			interval = d
+		}
+	}
+
+	log.Printf("Pushing a random item to TRMNL every %s", interval)
+	go func() {
+		for {
+			if err := pushRandomItemToTrmnl(webhookURL); err != nil {
+				log.Println("failed to push item to TRMNL:", err)
+			}
+			time.Sleep(interval)
+		}
+	}()
+}
+
+// trmnlPayloadSizeLimit stays under TRMNL's documented 2kb-per-request limit
+// for free accounts (5kb for TRMNL+), leaving headroom for JSON overhead.
+const trmnlPayloadSizeLimit = 1900
+
+// pushRandomItemToTrmnl picks a random record and POSTs it to a TRMNL
+// webhook plugin as merge_variables. See:
+// https://docs.trmnl.com/go/private-plugins/webhooks
+func pushRandomItemToTrmnl(webhookURL string) error {
+	record, err := selectRandomRecord("both", false, false, false)
+	if err != nil {
+		return err
+	}
+
+	response := toResponse(record)
+	response.Thumb = "" // unused on the device; keep the payload small
+
+	tracklist, err := getTracklist(record.BasicInformation.ResourceURL)
+	if err != nil {
+		log.Println("failed to fetch tracklist for TRMNL push:", err)
+	} else {
+		response.Tracklist = tracklist
+	}
+
+	body, err := marshalTrmnlPayload(response)
+	if err != nil {
+		return err
+	}
+
+	req, err := http.NewRequest(http.MethodPost, webhookURL, bytes.NewReader(body))
+	if err != nil {
+		return fmt.Errorf("failed to build TRMNL request: %w", err)
+	}
+	req.Header.Set("Content-Type", "application/json")
+
+	resp, err := httpClient.Do(req)
+	if err != nil {
+		return fmt.Errorf("failed to reach TRMNL webhook: %w", err)
+	}
+	defer resp.Body.Close()
+
+	if resp.StatusCode < 200 || resp.StatusCode >= 300 {
+		return fmt.Errorf("unexpected status from TRMNL webhook: %s", resp.Status)
+	}
+	log.Printf("Pushed %q (%s) to TRMNL", response.Title, response.Folder)
+	return nil
+}
+
+// marshalTrmnlPayload wraps response as TRMNL merge_variables. If it comes
+// out over trmnlPayloadSizeLimit (most likely from a long tracklist), it
+// drops the tracklist and re-marshals rather than failing the push outright.
+func marshalTrmnlPayload(response randomItemResponse) ([]byte, error) {
+	payload := struct {
+		MergeVariables randomItemResponse `json:"merge_variables"`
+	}{MergeVariables: response}
+
+	body, err := json.Marshal(payload)
+	if err != nil {
+		return nil, fmt.Errorf("failed to marshal TRMNL payload: %w", err)
+	}
+
+	if len(body) > trmnlPayloadSizeLimit && len(response.Tracklist) > 0 {
+		log.Printf("TRMNL payload too large (%d bytes), dropping tracklist", len(body))
+		payload.MergeVariables.Tracklist = nil
+		body, err = json.Marshal(payload)
+		if err != nil {
+			return nil, fmt.Errorf("failed to marshal TRMNL payload: %w", err)
+		}
+	}
+	return body, nil
 }

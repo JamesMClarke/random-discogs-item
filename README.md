@@ -12,9 +12,11 @@ Requires an env file (or real env vars) with:
 
 Optional env vars:
 
-    PORT       # port to listen on (default 8080)
-    CACHE_DIR  # where to store the collection cache (default ~/.cache/random-discogs-item)
-    DEBUG      # set to "true" for verbose logging
+    PORT               # port to listen on (default 8080)
+    CACHE_DIR          # where to store the collection cache (default ~/.cache/random-discogs-item)
+    DEBUG              # set to "true" for verbose logging
+    TRMNL_WEBHOOK_URL  # if set, pushes a random item to this TRMNL webhook plugin URL on a timer
+    TRMNL_INTERVAL     # how often to push to TRMNL, as a Go duration (default 15m)
 
 ## Running locally
 
@@ -52,6 +54,23 @@ Returns JSON:
 ```
 
 `GET /healthz` returns `200 ok` for container health checks.
+
+### Pushing to a TRMNL device
+
+Set `TRMNL_WEBHOOK_URL` to your TRMNL private plugin's webhook URL (found on
+the plugin's settings page — looks like
+`https://usetrmnl.com/api/custom_plugins/<uuid>`) and the app will pick a new
+random item (using the `both`/no-singles/shared-included filters) and POST it
+there every 15 minutes, as:
+
+```json
+{"merge_variables": {"title": "...", "artists": ["..."], ...}}
+```
+
+Use that data in your TRMNL plugin's template (Liquid). Adjust the interval
+with `TRMNL_INTERVAL` (a Go duration, e.g. `30m`) — note TRMNL rate-limits
+webhook plugins to 12 requests/hour on free accounts (30/hour on TRMNL+), so
+don't go below `5m`.
 
 ## Running in a container
 

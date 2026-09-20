@@ -6,6 +6,7 @@ services:
       - "8080:8080"
     env_file:
       - .env
+    # .env can set: DISCOGS_TOKEN, TRMNL_WEBHOOK_URL, TRMNL_INTERVAL
     environment:
       - CACHE_DIR=/data
     volumes:

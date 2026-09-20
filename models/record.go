@@ -57,5 +57,5 @@ type Track struct {
 	Position string `json:"position"`
 	Title    string `json:"title"`
 	Duration string `json:"duration"`
-	Type     string `json:"type_"`
+	Type     string `json:"type_,omitempty"`
 }
