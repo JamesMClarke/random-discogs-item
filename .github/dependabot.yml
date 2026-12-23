@@ -1,0 +1,32 @@
+version: 2
+updates:
+  - package-ecosystem: docker
+    directories:
+      - '/'
+    schedule:
+      interval: monthly
+    open-pull-requests-limit: 5
+    assignees:
+      - JamesMClarke
+    ignore:
+      - dependency-name: '*'
+        update-types: ['version-update:semver-major']
+    groups:
+      docker-minor-patch:
+        patterns: ['*']
+        update-types: ['minor', 'patch']
+  - package-ecosystem: gomod
+    directories:
+      - '/'
+    schedule:
+      interval: monthly
+    open-pull-requests-limit: 5
+    assignees:
+      - JamesMClarke
+    ignore:
+      - dependency-name: '*'
+        update-types: ['version-update:semver-major']
+    groups:
+      gomod-minor-patch:
+        patterns: ['*']
+        update-types: ['minor', 'patch']
